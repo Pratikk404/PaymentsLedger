@@ -118,7 +118,7 @@ Command run: `./mvnw test` (JDK 25, compiling with release 21).
 | `ValidationApiTest` | 8 | passed |
 | **Total** | **32** | **32 passed, 0 failed** |
 
-On that machine Docker was not installed, so the run used the embedded PostgreSQL fallback. The Testcontainers path is implemented but was not executed there. The Docker image and Compose file were not built or started on that machine.
+On that machine Docker was not installed, so the run used the embedded PostgreSQL fallback. GitHub Actions CI runs the same suite on Ubuntu with JDK 21 and Testcontainers; run [51271667461](https://github.com/Pratikk404/PaymentsLedger/actions/runs/51271667461) passed on 23 December 2026. The Docker image and Compose file were not built or started on that machine.
 
 `./mvnw -DskipTests package` also built `target/payments-ledger-0.0.1-SNAPSHOT.jar`.
 
