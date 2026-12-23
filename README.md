@@ -1,10 +1,33 @@
-# PaymentsLedger
+<div align="center">
 
-A double-entry payments ledger API that stays correct under concurrency and badly behaved retries, including retries from an LLM agent.
+# 💳 PaymentsLedger
+
+**A double-entry payments ledger API that stays correct under concurrency and badly behaved retries, including retries from an LLM agent.**
+
+![Java](https://img.shields.io/badge/Java-21-ED8B00?style=for-the-badge&logo=openjdk&logoColor=white)
+![Spring Boot](https://img.shields.io/badge/Spring_Boot-3.5.9-6DB33F?style=for-the-badge&logo=springboot&logoColor=white)
+![Spring JDBC](https://img.shields.io/badge/Spring_JDBC-6DB33F?style=for-the-badge&logo=spring&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?style=for-the-badge&logo=postgresql&logoColor=white)
+![Flyway](https://img.shields.io/badge/Flyway-Migrations-CB3837?style=for-the-badge&logo=flyway&logoColor=white)
+![JUnit 5](https://img.shields.io/badge/JUnit_5-Tests-25A162?style=for-the-badge&logo=junit5&logoColor=white)
+![Testcontainers](https://img.shields.io/badge/Testcontainers-PostgreSQL-2496ED?style=for-the-badge&logo=docker&logoColor=white)
+![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?style=for-the-badge&logo=docker&logoColor=white)
+![Maven](https://img.shields.io/badge/Maven-Build-C71A36?style=for-the-badge&logo=apachemaven&logoColor=white)
+![REST API](https://img.shields.io/badge/REST_API-JSON-009688?style=for-the-badge&logoColor=white)
+![Idempotency](https://img.shields.io/badge/Idempotency-Keys-8B5CF6?style=for-the-badge&logoColor=white)
+![Ledger](https://img.shields.io/badge/Double--Entry-Ledger-6DB33F?style=for-the-badge&logoColor=white)
+[![CI](https://github.com/Pratikk404/PaymentsLedger/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Pratikk404/PaymentsLedger/actions/workflows/ci.yml)
+![Tests](https://img.shields.io/badge/tests-32_passing-2EA043?style=for-the-badge&logo=githubactions&logoColor=white)
+
+</div>
+
+---
 
 The project tests a specific failure that normal idempotency examples miss: an AI agent may retry with the same key, change the amount under the same key, create a new key for the same payment intent, send parallel duplicates, or lose the response after the payment already committed.
 
-## Stack
+---
+
+## 🏗️ Tech Stack
 
 - Java 21 (built with `--release 21`)
 - Spring Boot 3.5.9, Spring Web MVC, Spring JDBC
@@ -14,7 +37,35 @@ The project tests a specific failure that normal idempotency examples miss: an A
 - Testcontainers (PostgreSQL container) with an embedded PostgreSQL fallback for machines without Docker
 - Dockerfile and Docker Compose
 
-## Run
+---
+
+## 🧭 Architecture
+
+```mermaid
+flowchart LR
+    subgraph Client["Client / Agent"]
+        REQ["HTTP request<br/>Idempotency-Key"]
+        FAKE["Deterministic fake agent<br/>retry scenarios"]
+    end
+
+    subgraph App["Spring Boot API"]
+        CTRL["Controllers<br/>accounts · transfers · intents"]
+        IDEM["IdempotencyExecutor<br/>advisory lock · fingerprint · replay"]
+        SVC["Services<br/>Account · Transfer · PaymentIntent"]
+        WRITER["TransferWriter<br/>sorted row locks · balance checks"]
+    end
+
+    PG[("PostgreSQL 16<br/>accounts · transfers · entries<br/>payment_intents · idempotency_keys")]
+    DBCHECK["Database guards<br/>deferred balance triggers<br/>append-only triggers<br/>unique payment_intent_id"]
+
+    REQ --> CTRL --> IDEM --> SVC --> WRITER --> PG
+    PG --- DBCHECK
+    FAKE --> REQ
+```
+
+---
+
+## 🚀 Run
 
 ### Docker Compose
 
@@ -36,7 +87,9 @@ export DB_PASSWORD=payments
 ./mvnw spring-boot:run
 ```
 
-## Test
+---
+
+## 🧪 Test
 
 ```bash
 ./mvnw test
@@ -69,7 +122,9 @@ On that machine Docker was not installed, so the run used the embedded PostgreSQ
 
 `./mvnw -DskipTests package` also built `target/payments-ledger-0.0.1-SNAPSHOT.jar`.
 
-## API
+---
+
+## 📡 API
 
 All write endpoints require `Idempotency-Key`. Error responses use
 `application/problem+json`.
@@ -117,7 +172,9 @@ curl -sS -X POST http://localhost:8080/api/payment-intents/1/execute \
   -H 'Idempotency-Key: "pi-1-execute"'
 ```
 
-## Invariants and enforcement
+---
+
+## 🛡️ Invariants and Enforcement
 
 | # | Invariant | Enforced by | Automated tests |
 |---|---|---|---|
@@ -130,7 +187,9 @@ curl -sS -X POST http://localhost:8080/api/payment-intents/1/execute \
 | 7 | One approved payment intent executes at most once, even with a new key | `UNIQUE(payment_intent_id)` plus row lock and conditional `APPROVED -> EXECUTED` update | `LedgerFlowTest.paymentIntentIsExecutedAtMostOnceEvenWithNewKey`, `concurrentIntentExecutionWithDifferentKeysRunsOnce`, `AgentFailureHarnessTest.newKeyForSameIntentIsRejected` |
 | 8 | Key record and ledger entries commit in one database transaction | Single `@Transactional` boundary per write operation; no early commit | `KeyAndEntriesCommitAtomicallyTest.failureAfterEntriesRollsBackKeyAndLedgerWrites`, `IdempotencyApiTest.failedRequestDoesNotStoreKeySoSamePayloadCanRunAfterFunding`, `LedgerFlowTest.failedIntentExecutionRollsBackStatusAndKeySoRetryCanSucceed` |
 
-## Idempotency
+---
+
+## 🔁 Idempotency
 
 Status codes follow `draft-ietf-httpapi-idempotency-key-header-09`:
 
@@ -156,7 +215,9 @@ Trade-offs:
 - A concurrent retry with a different payload gets `409` while the original runs.
   After commit, the same mismatch gets `422`.
 
-## Concurrency choice: row locks vs `SERIALIZABLE`
+---
+
+## ⚙️ Concurrency Choice: Row Locks vs SERIALIZABLE
 
 Before transfer code, I compared two options.
 
@@ -175,7 +236,9 @@ Before transfer code, I compared two options.
 
 I recommend Option A because it makes the overdraft rule explicit and avoids retry loops. Invariants 1, 3, 5, 6, and 7 also have database constraints or triggers as a second line of defense. Option B is a valid alternative and can be evaluated next.
 
-## Key design decisions and trade-offs
+---
+
+## 🧭 Key Design Decisions and Trade-offs
 
 - **Minor units:** `BIGINT`, positive amounts only, capped at `2^53 - 1` to stay safe in JavaScript JSON clients.
 - **Currency:** one currency per transfer. Cross-currency transfers are rejected, not converted.
@@ -185,7 +248,34 @@ I recommend Option A because it makes the overdraft rule explicit and avoids ret
 - **Retention:** idempotency keys are kept without automatic deletion in v1.
 - **Reversals:** create a new transfer with opposite entries and a unique link to the original. Reversal follows the overdraft rule of the account that must pay back.
 
-## Limits
+---
+
+## 📂 Project Structure
+
+```text
+PaymentsLedger/
+├── .github/workflows/ci.yml
+├── docs/idempotency.md
+├── src/main/java/com/paymentsledger/
+│   ├── api/              (controllers, DTOs, problem+json handler)
+│   ├── exception/        (API errors and idempotency docs link)
+│   ├── repository/       (JDBC queries and row mappers)
+│   └── service/          (idempotency, accounts, transfers, intents)
+├── src/main/resources/
+│   ├── application.yml
+│   └── db/migration/     (V1 schema, V2 invariant triggers)
+├── src/test/java/com/paymentsledger/
+│   ├── harness/          (FakeAgentClient)
+│   ├── support/          (Testcontainers / embedded Postgres, HTTP client)
+│   └── ...               (invariant, idempotency, flow, atomicity tests)
+├── Dockerfile
+├── compose.yaml
+└── pom.xml
+```
+
+---
+
+## ⚠️ Limits
 
 - No authentication or authorization. `allowOverdraft` is open on account creation; in production it should be admin-only.
 - No real money, UI, microservices, or message queues.
@@ -194,3 +284,7 @@ I recommend Option A because it makes the overdraft rule explicit and avoids ret
 - No cached balances or performance claims.
 - The deterministic fake agent covers the five failure cases. A real LLM agent run is not included because it needs an external model and API key and is nondeterministic.
 - Docker and Compose files are provided. They were not built or started on the machine used for this run because Docker was not installed.
+
+---
+
+*Built by [Pratik Kalambe](https://github.com/Pratikk404) — a double-entry payments ledger API that stays correct under concurrency and badly behaved retries.*
