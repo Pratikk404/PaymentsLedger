@@ -1,0 +1,18 @@
+spring:
+  application:
+    name: payments-ledger
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/payments_ledger}
+    username: ${DB_USER:payments}
+    password: ${DB_PASSWORD:payments}
+    hikari:
+      maximum-pool-size: 20
+  flyway:
+    enabled: true
+  jackson:
+    deserialization:
+      fail-on-unknown-properties: true
+      accept-float-as-int: false
+
+server:
+  port: ${PORT:8080}
