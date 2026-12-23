@@ -9,6 +9,7 @@ import com.paymentsledger.repository.AccountRow;
 import com.paymentsledger.repository.PaymentIntentRepository;
 import com.paymentsledger.repository.PaymentIntentRow;
 
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -60,11 +61,21 @@ public class PaymentIntentService {
                                 "Currency mismatch",
                                 "Payment intent currency must match both account currencies.");
                     }
-                    PaymentIntentRow row = intents.insert(
-                            request.sourceAccountId(),
-                            request.destinationAccountId(),
-                            request.amountMinor(),
-                            request.currency());
+                    PaymentIntentRow row;
+                    try {
+                        row = intents.insert(
+                                request.sourceAccountId(),
+                                request.destinationAccountId(),
+                                request.amountMinor(),
+                                request.currency(),
+                                request.externalReference());
+                    } catch (DuplicateKeyException duplicate) {
+                        throw ApiException.conflict(
+                                "Duplicate payment intent",
+                                "Source account " + request.sourceAccountId()
+                                        + " already has a payment intent with externalReference "
+                                        + request.externalReference() + ".");
+                    }
                     return mapper.valueToTree(toResponse(row));
                 });
     }
@@ -125,6 +136,7 @@ public class PaymentIntentService {
                 row.amountMinor(),
                 row.currency(),
                 row.status(),
+                row.externalReference(),
                 row.createdAt(),
                 row.approvedAt(),
                 row.executedAt());

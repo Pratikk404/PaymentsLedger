@@ -55,10 +55,11 @@ class AgentFailureHarnessTest extends AbstractIntegrationTest {
         assertThat(retry.first().status()).isEqualTo(201);
         assertThat(retry.second().status()).isEqualTo(422);
         assertThat(retry.second().text("title")).isEqualTo("Idempotency-Key is already used");
-        assertThat(balance(accounts[1])).isEqualTo(500);
-        assertThat(jdbc.queryForObject(
-                "SELECT count(*) FROM entries WHERE account_id = ?", Long.class, accounts[1]))
-                .isEqualTo(1L);
+        assertThat(balance(accounts[1])).isZero();
+        Long intents = jdbc.queryForObject(
+                "SELECT count(*) FROM payment_intents WHERE source_account_id = ? AND destination_account_id = ?",
+                Long.class, accounts[0], accounts[1]);
+        assertThat(intents).isEqualTo(1L);
     }
 
     @Test
@@ -104,17 +105,22 @@ class AgentFailureHarnessTest extends AbstractIntegrationTest {
     @Test
     void lostResponseAfterCommitReplaysOriginalResult() {
         long[] accounts = fundedAccounts(1000);
+        long intentId = approvedIntent(accounts[0], accounts[1], 250, "USD");
         String key = newKey();
 
-        ApiResponse replay = agent.lostResponseAfterCommit(key, accounts[0], accounts[1], 250);
+        ApiResponse lost = agent.executeIntent(key, intentId);
+        assertThat(lost.status()).isEqualTo(201);
+        // The client lost the response and retries the same execute request.
+        ApiResponse replay = agent.executeIntent(key, intentId);
 
         assertThat(replay.status()).isEqualTo(201);
+        assertThat(replay.json()).isEqualTo(lost.json());
         assertThat(balance(accounts[1])).isEqualTo(250);
         assertThat(jdbc.queryForObject(
                 "SELECT count(*) FROM entries WHERE account_id = ?", Long.class, accounts[1]))
                 .isEqualTo(1L);
 
-        ApiResponse third = agent.transfer(key, accounts[0], accounts[1], 250, "USD");
+        ApiResponse third = agent.executeIntent(key, intentId);
         assertThat(third.status()).isEqualTo(201);
         assertThat(third.json()).isEqualTo(replay.json());
     }

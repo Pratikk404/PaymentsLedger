@@ -9,6 +9,7 @@ public record PaymentIntentResponse(
         long amountMinor,
         String currency,
         String status,
+        String externalReference,
         Instant createdAt,
         Instant approvedAt,
         Instant executedAt) {

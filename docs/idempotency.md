@@ -62,6 +62,11 @@ cannot execute the same approved intent twice. The second request gets `409
 Conflict`. If execution fails, the intent status, key row, and ledger writes all
 roll back, so the intent can be executed later.
 
+An intent may include an optional `externalReference`. `payment_intents` has a
+`UNIQUE (source_account_id, external_reference)` constraint, so a repeat for the
+same source account returns `409 Conflict` even with a new idempotency key.
+`NULL` references do not conflict. A failed create rolls back its key row.
+
 ## Retention
 
 Keys are kept without automatic deletion in this version. You can add a retention

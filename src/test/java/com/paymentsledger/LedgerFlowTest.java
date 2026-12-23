@@ -28,13 +28,18 @@ class LedgerFlowTest extends AbstractIntegrationTest {
         assertThat(postTransfer(newKey(), funding, source, 1000, "USD").status()).isEqualTo(201);
 
         int threads = 20;
+        List<Long> intentIds = new ArrayList<>();
+        for (int i = 0; i < threads; i++) {
+            intentIds.add(approvedIntent(source, destination, 100, "USD"));
+        }
+
         ExecutorService pool = Executors.newFixedThreadPool(threads);
         CyclicBarrier barrier = new CyclicBarrier(threads);
         List<Callable<ApiResponse>> tasks = new ArrayList<>();
-        for (int i = 0; i < threads; i++) {
+        for (long intentId : intentIds) {
             tasks.add(() -> {
                 barrier.await(30, TimeUnit.SECONDS);
-                return postTransfer(newKey(), source, destination, 100, "USD");
+                return executeIntent(newKey(), intentId);
             });
         }
 
@@ -64,16 +69,20 @@ class LedgerFlowTest extends AbstractIntegrationTest {
         assertThat(postTransfer(newKey(), funding, b, 1000, "USD").status()).isEqualTo(201);
 
         int threads = 20;
+        List<Long> intentIds = new ArrayList<>();
+        for (int i = 0; i < threads; i++) {
+            intentIds.add(i % 2 == 0
+                    ? approvedIntent(a, b, 10, "USD")
+                    : approvedIntent(b, a, 10, "USD"));
+        }
+
         ExecutorService pool = Executors.newFixedThreadPool(threads);
         CyclicBarrier barrier = new CyclicBarrier(threads);
         List<Callable<ApiResponse>> tasks = new ArrayList<>();
-        for (int i = 0; i < threads; i++) {
-            final boolean aToB = i % 2 == 0;
+        for (long intentId : intentIds) {
             tasks.add(() -> {
                 barrier.await(30, TimeUnit.SECONDS);
-                return aToB
-                        ? postTransfer(newKey(), a, b, 10, "USD")
-                        : postTransfer(newKey(), b, a, 10, "USD");
+                return executeIntent(newKey(), intentId);
             });
         }
 
@@ -95,7 +104,7 @@ class LedgerFlowTest extends AbstractIntegrationTest {
         long b = createAccount("Reversal B " + newKey(), "USD", false);
         assertThat(postTransfer(newKey(), funding, a, 1000, "USD").status()).isEqualTo(201);
 
-        ApiResponse transfer = postTransfer(newKey(), a, b, 300, "USD");
+        ApiResponse transfer = transferViaIntent(a, b, 300, "USD");
         assertThat(transfer.status()).isEqualTo(201);
         long transferId = transfer.longValue("id");
         assertThat(balance(a)).isEqualTo(700);
@@ -123,6 +132,34 @@ class LedgerFlowTest extends AbstractIntegrationTest {
     }
 
     @Test
+    void reversalOfReversalIsRejectedWith409() {
+        long funding = createAccount("ReverseTwice Funding " + newKey(), "USD", true);
+        long a = createAccount("ReverseTwice A " + newKey(), "USD", false);
+        long b = createAccount("ReverseTwice B " + newKey(), "USD", false);
+        assertThat(postTransfer(newKey(), funding, a, 1000, "USD").status()).isEqualTo(201);
+
+        ApiResponse transfer = transferViaIntent(a, b, 300, "USD");
+        assertThat(transfer.status()).isEqualTo(201);
+        long transferId = transfer.longValue("id");
+
+        ApiResponse reversal = client.post("/api/transfers/" + transferId + "/reverse", newKey(), null);
+        assertThat(reversal.status()).isEqualTo(201);
+        long reversalId = reversal.longValue("id");
+        assertThat(balance(a)).isEqualTo(1000);
+        assertThat(balance(b)).isZero();
+
+        ApiResponse secondReversal = client.post("/api/transfers/" + reversalId + "/reverse", newKey(), null);
+        assertThat(secondReversal.status()).isEqualTo(409);
+        assertThat(secondReversal.text("title")).isEqualTo("Transfer cannot be reversed");
+
+        Long reversalOfReversal = jdbc.queryForObject(
+                "SELECT count(*) FROM transfers WHERE reverses_transfer_id = ?", Long.class, reversalId);
+        assertThat(reversalOfReversal).isZero();
+        assertThat(balance(a)).isEqualTo(1000);
+        assertThat(balance(b)).isZero();
+    }
+
+    @Test
     void reversalRespectsOverdraftRule() {
         long funding = createAccount("ReversalOverdraft Funding " + newKey(), "USD", true);
         long a = createAccount("ReversalOverdraft A " + newKey(), "USD", false);
@@ -130,9 +167,9 @@ class LedgerFlowTest extends AbstractIntegrationTest {
         long c = createAccount("ReversalOverdraft C " + newKey(), "USD", false);
         assertThat(postTransfer(newKey(), funding, a, 100, "USD").status()).isEqualTo(201);
 
-        ApiResponse aToB = postTransfer(newKey(), a, b, 100, "USD");
+        ApiResponse aToB = transferViaIntent(a, b, 100, "USD");
         assertThat(aToB.status()).isEqualTo(201);
-        assertThat(postTransfer(newKey(), b, c, 100, "USD").status()).isEqualTo(201);
+        assertThat(transferViaIntent(b, c, 100, "USD").status()).isEqualTo(201);
 
         ApiResponse reverse = client.post("/api/transfers/" + aToB.longValue("id") + "/reverse", newKey(), null);
         assertThat(reverse.status()).isEqualTo(422);
@@ -141,6 +178,61 @@ class LedgerFlowTest extends AbstractIntegrationTest {
         Long reversalCount = jdbc.queryForObject(
                 "SELECT count(*) FROM transfers WHERE reverses_transfer_id = ?", Long.class, aToB.longValue("id"));
         assertThat(reversalCount).isZero();
+    }
+
+    @Test
+    void directTransferFromNonOverdraftAccountIsRejected() {
+        long funding = createAccount("Bypass Funding " + newKey(), "USD", true);
+        long source = createAccount("Bypass Source " + newKey(), "USD", false);
+        long destination = createAccount("Bypass Dest " + newKey(), "USD", false);
+        assertThat(postTransfer(newKey(), funding, source, 500, "USD").status()).isEqualTo(201);
+
+        ApiResponse direct = postTransfer(newKey(), source, destination, 100, "USD");
+        assertThat(direct.status()).isEqualTo(422);
+        assertThat(direct.text("title")).isEqualTo("Direct transfer not allowed");
+        assertThat(balance(source)).isEqualTo(500);
+        assertThat(balance(destination)).isZero();
+
+        ApiResponse viaIntent = transferViaIntent(source, destination, 100, "USD");
+        assertThat(viaIntent.status()).isEqualTo(201);
+        assertThat(balance(source)).isEqualTo(400);
+        assertThat(balance(destination)).isEqualTo(100);
+    }
+
+    @Test
+    void duplicateExternalReferenceOnSameSourceReturns409() {
+        long funding = createAccount("DuplicateRef Funding " + newKey(), "USD", true);
+        long source = createAccount("DuplicateRef Source " + newKey(), "USD", false);
+        long destination = createAccount("DuplicateRef Dest " + newKey(), "USD", false);
+        assertThat(postTransfer(newKey(), funding, source, 1000, "USD").status()).isEqualTo(201);
+
+        String externalReference = "invoice-" + newKey();
+        String key = newKey();
+        ApiResponse first = postIntentWithReference(key, source, destination, 100, "USD", externalReference);
+        assertThat(first.status()).isEqualTo(201);
+        assertThat(first.text("externalReference")).isEqualTo(externalReference);
+
+        ApiResponse replay = postIntentWithReference(key, source, destination, 100, "USD", externalReference);
+        assertThat(replay.status()).isEqualTo(201);
+        assertThat(replay.json()).isEqualTo(first.json());
+
+        ApiResponse duplicate = postIntentWithReference(
+                newKey(), source, destination, 100, "USD", externalReference);
+        assertThat(duplicate.status()).isEqualTo(409);
+        assertThat(duplicate.text("title")).isEqualTo("Duplicate payment intent");
+
+        long otherSource = createAccount("DuplicateRef Other Source " + newKey(), "USD", false);
+        ApiResponse otherSourceIntent = postIntentWithReference(
+                newKey(), otherSource, destination, 100, "USD", externalReference);
+        assertThat(otherSourceIntent.status()).isEqualTo(201);
+
+        assertThat(postIntent(newKey(), source, destination, 150, "USD").status()).isEqualTo(201);
+        assertThat(postIntent(newKey(), source, destination, 150, "USD").status()).isEqualTo(201);
+
+        Long count = jdbc.queryForObject(
+                "SELECT count(*) FROM payment_intents WHERE source_account_id = ? AND external_reference = ?",
+                Long.class, source, externalReference);
+        assertThat(count).isEqualTo(1L);
     }
 
     @Test

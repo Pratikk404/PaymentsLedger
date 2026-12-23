@@ -17,23 +17,29 @@ public class PaymentIntentRepository {
         this.jdbc = jdbc;
     }
 
-    public PaymentIntentRow insert(long sourceAccountId, long destinationAccountId, long amountMinor, String currency) {
+    public PaymentIntentRow insert(
+            long sourceAccountId,
+            long destinationAccountId,
+            long amountMinor,
+            String currency,
+            String externalReference) {
         return jdbc.queryForObject(
                 """
-                INSERT INTO payment_intents (source_account_id, destination_account_id, amount_minor, currency, status)
-                VALUES (?, ?, ?, ?, 'PENDING')
+                INSERT INTO payment_intents
+                    (source_account_id, destination_account_id, amount_minor, currency, status, external_reference)
+                VALUES (?, ?, ?, ?, 'PENDING', ?)
                 RETURNING id, source_account_id, destination_account_id, amount_minor, currency, status,
-                          created_at, approved_at, executed_at
+                          external_reference, created_at, approved_at, executed_at
                 """,
                 (rs, rowNum) -> map(rs),
-                sourceAccountId, destinationAccountId, amountMinor, currency);
+                sourceAccountId, destinationAccountId, amountMinor, currency, externalReference);
     }
 
     public Optional<PaymentIntentRow> findById(long id) {
         List<PaymentIntentRow> rows = jdbc.query(
                 """
                 SELECT id, source_account_id, destination_account_id, amount_minor, currency, status,
-                       created_at, approved_at, executed_at
+                       external_reference, created_at, approved_at, executed_at
                 FROM payment_intents
                 WHERE id = ?
                 """,
@@ -45,7 +51,7 @@ public class PaymentIntentRepository {
         List<PaymentIntentRow> rows = jdbc.query(
                 """
                 SELECT id, source_account_id, destination_account_id, amount_minor, currency, status,
-                       created_at, approved_at, executed_at
+                       external_reference, created_at, approved_at, executed_at
                 FROM payment_intents
                 WHERE id = ?
                 FOR UPDATE
@@ -74,6 +80,7 @@ public class PaymentIntentRepository {
                 rs.getLong("amount_minor"),
                 rs.getString("currency").trim(),
                 rs.getString("status"),
+                rs.getString("external_reference"),
                 SqlTime.instant(rs, "created_at"),
                 SqlTime.instant(rs, "approved_at"),
                 SqlTime.instant(rs, "executed_at"));

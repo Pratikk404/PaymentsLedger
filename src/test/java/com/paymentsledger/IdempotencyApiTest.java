@@ -97,11 +97,13 @@ class IdempotencyApiTest extends AbstractIntegrationTest {
     void failedRequestDoesNotStoreKeySoSamePayloadCanRunAfterFunding() {
         long source = createAccount("Failed Source " + newKey(), "USD", false);
         long destination = createAccount("Failed Dest " + newKey(), "USD", false);
+        long intentId = approvedIntent(source, destination, 100, "USD");
         String key = newKey();
 
-        ApiResponse failed = postTransfer(key, source, destination, 100, "USD");
+        ApiResponse failed = executeIntent(key, intentId);
         assertThat(failed.status()).isEqualTo(422);
         assertThat(failed.text("title")).isEqualTo("Insufficient funds");
+        assertThat(client.get("/api/payment-intents/" + intentId).text("status")).isEqualTo("APPROVED");
 
         Long stored = jdbc.queryForObject(
                 "SELECT count(*) FROM idempotency_keys WHERE idempotency_key = ?", Long.class, key);
@@ -109,8 +111,9 @@ class IdempotencyApiTest extends AbstractIntegrationTest {
 
         fund(source, 100);
 
-        ApiResponse afterFunding = postTransfer(key, source, destination, 100, "USD");
+        ApiResponse afterFunding = executeIntent(key, intentId);
         assertThat(afterFunding.status()).isEqualTo(201);
+        assertThat(afterFunding.json().get("paymentIntentId").asLong()).isEqualTo(intentId);
         assertThat(balance(destination)).isEqualTo(100);
     }
 

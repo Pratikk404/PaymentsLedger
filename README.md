@@ -17,7 +17,7 @@
 ![Idempotency](https://img.shields.io/badge/Idempotency-Keys-8B5CF6?style=for-the-badge&logoColor=white)
 ![Ledger](https://img.shields.io/badge/Double--Entry-Ledger-6DB33F?style=for-the-badge&logoColor=white)
 [![CI](https://github.com/Pratikk404/PaymentsLedger/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Pratikk404/PaymentsLedger/actions/workflows/ci.yml)
-![Tests](https://img.shields.io/badge/tests-32_passing-2EA043?style=for-the-badge&logo=githubactions&logoColor=white)
+![Tests](https://img.shields.io/badge/tests-37_passing-2EA043?style=for-the-badge&logo=githubactions&logoColor=white)
 
 </div>
 
@@ -52,11 +52,11 @@ flowchart LR
         CTRL["Controllers<br/>accounts · transfers · intents"]
         IDEM["IdempotencyExecutor<br/>advisory lock · fingerprint · replay"]
         SVC["Services<br/>Account · Transfer · PaymentIntent"]
-        WRITER["TransferWriter<br/>sorted row locks · balance checks"]
+        WRITER["TransferWriter<br/>sorted row locks · balance checks<br/>direct-transfer guard"]
     end
 
     PG[("PostgreSQL 16<br/>accounts · transfers · entries<br/>payment_intents · idempotency_keys")]
-    DBCHECK["Database guards<br/>deferred balance triggers<br/>append-only triggers<br/>unique payment_intent_id"]
+    DBCHECK["Database guards<br/>deferred balance triggers<br/>append-only entries · immutable transfers<br/>one line per direction<br/>unique payment_intent_id<br/>unique source + external_reference"]
 
     REQ --> CTRL --> IDEM --> SVC --> WRITER --> PG
     PG --- DBCHECK
@@ -112,13 +112,13 @@ Command run: `./mvnw test` (JDK 25, compiling with release 21).
 | `AgentFailureHarnessTest` | 5 | passed |
 | `IdempotencyApiTest` | 6 | passed |
 | `KeyAndEntriesCommitAtomicallyTest` | 1 | passed |
-| `LedgerFlowTest` | 7 | passed |
-| `SchemaInvariantTest` | 4 | passed |
+| `LedgerFlowTest` | 10 | passed |
+| `SchemaInvariantTest` | 6 | passed |
 | `SmokeTest` | 1 | passed |
 | `ValidationApiTest` | 8 | passed |
-| **Total** | **32** | **32 passed, 0 failed** |
+| **Total** | **37** | **37 passed, 0 failed** |
 
-On that machine Docker was not installed, so the run used the embedded PostgreSQL fallback. GitHub Actions CI runs the same suite on Ubuntu with JDK 21 and Testcontainers; run [51271667461](https://github.com/Pratikk404/PaymentsLedger/actions/runs/51271667461) passed on 23 December 2026. The Docker image and Compose file were not built or started on that machine.
+On that machine Docker was not installed, so the run used the embedded PostgreSQL fallback. GitHub Actions CI runs the same suite on Ubuntu with JDK 21 and Testcontainers; see the CI badge above for the latest run on `main`. The Docker image and Compose file were not built or started on that machine.
 
 `./mvnw -DskipTests package` also built `target/payments-ledger-0.0.1-SNAPSHOT.jar`.
 
@@ -128,6 +128,10 @@ On that machine Docker was not installed, so the run used the embedded PostgreSQ
 
 All write endpoints require `Idempotency-Key`. Error responses use
 `application/problem+json`.
+
+Direct transfers (`POST /api/transfers`) accept a source account only when
+`allowOverdraft` is `true`. Every other account moves money through a payment
+intent: create, approve, then execute.
 
 | Method | Path | Purpose |
 |---|---|---|
@@ -163,7 +167,7 @@ curl -sS -X POST http://localhost:8080/api/transfers \
 # Create, approve, then execute a payment intent.
 curl -sS -X POST http://localhost:8080/api/payment-intents \
   -H 'Content-Type: application/json' -H 'Idempotency-Key: "pi-1"' \
-  -d '{"sourceAccountId":2,"destinationAccountId":1,"amountMinor":2500,"currency":"USD"}'
+  -d '{"sourceAccountId":2,"destinationAccountId":1,"amountMinor":2500,"currency":"USD","externalReference":"invoice-1"}'
 
 curl -sS -X POST http://localhost:8080/api/payment-intents/1/approve \
   -H 'Idempotency-Key: "pi-1-approve"'
@@ -178,14 +182,18 @@ curl -sS -X POST http://localhost:8080/api/payment-intents/1/execute \
 
 | # | Invariant | Enforced by | Automated tests |
 |---|---|---|---|
-| 1 | Every transfer's debits equal its credits | Database deferred constraint triggers on `transfers` and `entries` at commit | `SchemaInvariantTest.unbalancedTransferIsRejectedByDatabaseAtCommit`, `transferWithNoEntriesIsRejectedByDatabaseAtCommit` |
+| 1 | Every transfer's debits equal its credits, with one `DEBIT` and one `CREDIT` line per transfer | Database deferred constraint triggers on `transfers` and `entries` at commit; `UNIQUE(transfer_id, direction)` in V3 | `SchemaInvariantTest.unbalancedTransferIsRejectedByDatabaseAtCommit`, `transferWithNoEntriesIsRejectedByDatabaseAtCommit`, `extraEntriesOnCommittedTransferAreRejected` |
 | 2 | Money is integer minor units, never floating point | `BIGINT` columns, `CHECK` limits, strict JSON parsing that rejects fractional numbers | `SchemaInvariantTest.moneyColumnsAreIntegerMinorUnitsOnly`, `ValidationApiTest.fractionalAmountIsRejected` |
-| 3 | Entries are append-only; corrections are reversing entries | Database triggers reject `UPDATE`, `DELETE`, `TRUNCATE`; reversal creates opposite entries; unique `reverses_transfer_id` | `SchemaInvariantTest.entriesAreAppendOnlyInDatabase`, `LedgerFlowTest.reversalRestoresBalancesAndCannotRunTwice` |
+| 3 | Entries are append-only; corrections are reversing entries | Database triggers reject `UPDATE`, `DELETE`, `TRUNCATE` on `entries`; reversal creates opposite entries; unique `reverses_transfer_id` | `SchemaInvariantTest.entriesAreAppendOnlyInDatabase`, `LedgerFlowTest.reversalRestoresBalancesAndCannotRunTwice` |
 | 4 | An account that disallows overdraft never goes below zero | Transaction logic: account rows locked in sorted ID order, balance checked before insert | `LedgerFlowTest.overdraftIsPreventedUnderConcurrentTransfers`, `reversalRespectsOverdraftRule` |
 | 5 | Same key and payload moves money once and returns the original response | Primary key on `idempotency_keys`, stored response, one transaction | `IdempotencyApiTest.sameKeyAndPayloadReplaysOriginalResponseAndMovesMoneyOnce`, `AgentFailureHarnessTest.identicalRetryMovesMoneyOnceAndReplaysResponse`, `lostResponseAfterCommitReplaysOriginalResult` |
 | 6 | Same key with a different payload is rejected | Stored SHA-256 fingerprint; mismatch gives `422` | `IdempotencyApiTest.sameKeyWithDifferentPayloadIsRejectedWith422`, `sameKeyOnDifferentOperationIsRejectedWith422`, `AgentFailureHarnessTest.sameKeyWithChangedAmountIsRejected` |
 | 7 | One approved payment intent executes at most once, even with a new key | `UNIQUE(payment_intent_id)` plus row lock and conditional `APPROVED -> EXECUTED` update | `LedgerFlowTest.paymentIntentIsExecutedAtMostOnceEvenWithNewKey`, `concurrentIntentExecutionWithDifferentKeysRunsOnce`, `AgentFailureHarnessTest.newKeyForSameIntentIsRejected` |
 | 8 | Key record and ledger entries commit in one database transaction | Single `@Transactional` boundary per write operation; no early commit | `KeyAndEntriesCommitAtomicallyTest.failureAfterEntriesRollsBackKeyAndLedgerWrites`, `IdempotencyApiTest.failedRequestDoesNotStoreKeySoSamePayloadCanRunAfterFunding`, `LedgerFlowTest.failedIntentExecutionRollsBackStatusAndKeySoRetryCanSucceed` |
+| 9 | Direct transfers cannot bypass the approval flow | `executeDirect` rejects any source account with `allowOverdraft = false`; those accounts use payment intents | `LedgerFlowTest.directTransferFromNonOverdraftAccountIsRejected` |
+| 10 | Transfers cannot be changed or removed | Database triggers on `transfers` reject `UPDATE`, `DELETE`, `TRUNCATE` (V4) | `SchemaInvariantTest.transfersAreImmutableInDatabase` |
+| 11 | A transfer is reversed at most once, and a reversal cannot be reversed | Transaction check on `reverses_transfer_id`; `UNIQUE(reverses_transfer_id)` | `LedgerFlowTest.reversalRestoresBalancesAndCannotRunTwice`, `reversalOfReversalIsRejectedWith409` |
+| 12 | One source account cannot create two payment intents with the same `externalReference` | `UNIQUE(source_account_id, external_reference)` in V5; a repeat returns `409 Conflict` | `LedgerFlowTest.duplicateExternalReferenceOnSameSourceReturns409` |
 
 ---
 
@@ -242,11 +250,12 @@ I recommend Option A because it makes the overdraft rule explicit and avoids ret
 
 - **Minor units:** `BIGINT`, positive amounts only, capped at `2^53 - 1` to stay safe in JavaScript JSON clients.
 - **Currency:** one currency per transfer. Cross-currency transfers are rejected, not converted.
-- **Funds:** accounts start at zero; a seeded-style funding account with `allowOverdraft = true` can debit to fund accounts. Every funding action is a balanced transfer.
+- **Funds:** accounts start at zero; a seeded-style funding account with `allowOverdraft = true` can debit to fund accounts. Every funding action is a balanced transfer. Direct transfers are limited to source accounts with `allowOverdraft = true` (funding or admin). Every other move uses an approved payment intent.
 - **Balance:** computed from append-only entries. No stored balance can drift. Trade-off: slower reads at large entry counts.
 - **Failed requests:** only `2xx` responses are stored. A failed request rolls back its key row and can run again later. A failed response is not replayed.
 - **Retention:** idempotency keys are kept without automatic deletion in v1.
-- **Reversals:** create a new transfer with opposite entries and a unique link to the original. Reversal follows the overdraft rule of the account that must pay back.
+- **Reversals:** create a new transfer with opposite entries and a unique link to the original. Reversal follows the overdraft rule of the account that must pay back. A reversal is itself a transfer and cannot be reversed; that request returns `409 Conflict`.
+- **Duplicate intents:** `externalReference` is optional. A repeat on the same source account returns `409 Conflict`, even with a new idempotency key. `null` references do not conflict. The same reference on a different source account is allowed.
 
 ---
 
@@ -263,7 +272,7 @@ PaymentsLedger/
 │   └── service/          (idempotency, accounts, transfers, intents)
 ├── src/main/resources/
 │   ├── application.yml
-│   └── db/migration/     (V1 schema, V2 invariant triggers)
+│   └── db/migration/     (V1 schema; V2-V5 triggers and constraints)
 ├── src/test/java/com/paymentsledger/
 │   ├── harness/          (FakeAgentClient)
 │   ├── support/          (Testcontainers / embedded Postgres, HTTP client)
@@ -278,6 +287,8 @@ PaymentsLedger/
 ## ⚠️ Limits
 
 - No authentication or authorization. `allowOverdraft` is open on account creation; in production it should be admin-only.
+- Direct transfers are only allowed from accounts with `allowOverdraft = true`. Normal accounts must use the payment intent flow.
+- `externalReference` is optional and unique only within one source account.
 - No real money, UI, microservices, or message queues.
 - No FX or multi-currency conversions.
 - No idempotency key expiry or cleanup job.

@@ -61,6 +61,33 @@ class SchemaInvariantTest extends AbstractIntegrationTest {
     }
 
     @Test
+    void extraEntriesOnCommittedTransferAreRejected() {
+        long funding = createAccount("History Funding " + newKey(), "USD", true);
+        long destination = createAccount("History Dest " + newKey(), "USD", false);
+        ApiResponse transfer = postTransfer(newKey(), funding, destination, 100, "USD");
+        assertThat(transfer.status()).isEqualTo(201);
+        long transferId = transfer.longValue("id");
+        long account = destination;
+        TransactionTemplate tx = new TransactionTemplate(txManager);
+
+        Throwable thrown = catchThrowable(() -> tx.executeWithoutResult(status -> {
+            jdbc.update("""
+                    INSERT INTO entries (transfer_id, account_id, currency, direction, amount_minor)
+                    VALUES (?, ?, 'USD', 'DEBIT', 900)
+                    """, transferId, account);
+            jdbc.update("""
+                    INSERT INTO entries (transfer_id, account_id, currency, direction, amount_minor)
+                    VALUES (?, ?, 'USD', 'CREDIT', 900)
+                    """, transferId, account);
+        }));
+
+        assertThat(thrown).isNotNull();
+        Long entryCount = jdbc.queryForObject(
+                "SELECT count(*) FROM entries WHERE transfer_id = ?", Long.class, transferId);
+        assertThat(entryCount).isEqualTo(2L);
+    }
+
+    @Test
     void moneyColumnsAreIntegerMinorUnitsOnly() {
         List<String> moneyColumns = jdbc.queryForList("""
                 SELECT table_name || '.' || column_name || ':' || data_type
@@ -84,6 +111,36 @@ class SchemaInvariantTest extends AbstractIntegrationTest {
                   AND data_type IN ('real', 'double precision', 'numeric', 'money')
                 """, String.class);
         assertThat(floatingColumns).isEmpty();
+    }
+
+    @Test
+    void transfersAreImmutableInDatabase() {
+        long funding = createAccount("Immutable Funding " + newKey(), "USD", true);
+        long destination = createAccount("Immutable Dest " + newKey(), "USD", false);
+        ApiResponse transfer = postTransfer(newKey(), funding, destination, 500, "USD");
+        assertThat(transfer.status()).isEqualTo(201);
+        long transferId = transfer.longValue("id");
+
+        Throwable update = catchThrowable(() ->
+                jdbc.update("UPDATE transfers SET created_at = created_at WHERE id = ?", transferId));
+        assertThat(update).isInstanceOf(DataAccessException.class);
+        assertThat(rootMessages(update)).anyMatch(message -> message.contains("immutable"));
+
+        Throwable delete = catchThrowable(() ->
+                jdbc.update("DELETE FROM transfers WHERE id = ?", transferId));
+        assertThat(delete).isInstanceOf(DataAccessException.class);
+        assertThat(rootMessages(delete)).anyMatch(message -> message.contains("immutable"));
+
+        Throwable truncate = catchThrowable(() -> jdbc.execute("TRUNCATE TABLE transfers CASCADE"));
+        assertThat(truncate).isInstanceOf(DataAccessException.class);
+        assertThat(rootMessages(truncate)).anyMatch(message -> message.contains("immutable"));
+
+        Long stillThere = jdbc.queryForObject(
+                "SELECT count(*) FROM transfers WHERE id = ?", Long.class, transferId);
+        assertThat(stillThere).isEqualTo(1L);
+        Long entries = jdbc.queryForObject(
+                "SELECT count(*) FROM entries WHERE transfer_id = ?", Long.class, transferId);
+        assertThat(entries).isEqualTo(2L);
     }
 
     @Test

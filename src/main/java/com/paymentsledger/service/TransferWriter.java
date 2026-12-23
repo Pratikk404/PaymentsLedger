@@ -43,6 +43,14 @@ public class TransferWriter {
     }
 
     public TransferResponse executeDirect(long sourceAccountId, long destinationAccountId, long amountMinor, String currency) {
+        AccountRow source = accounts.findById(sourceAccountId)
+                .orElseThrow(() -> ApiException.notFound("Account not found: " + sourceAccountId));
+        if (!source.allowOverdraft()) {
+            throw ApiException.unprocessable(
+                    "Direct transfer not allowed",
+                    "Direct transfers require a source account with allowOverdraft=true. Use a payment intent for account "
+                            + sourceAccountId + ".");
+        }
         return doTransfer(sourceAccountId, destinationAccountId, amountMinor, currency, null, null);
     }
 
@@ -81,6 +89,12 @@ public class TransferWriter {
     public TransferResponse executeReversal(long originalTransferId) {
         TransferRow original = transfers.findByIdForUpdate(originalTransferId)
                 .orElseThrow(() -> ApiException.notFound("Transfer not found: " + originalTransferId));
+
+        if (original.reversesTransferId() != null) {
+            throw ApiException.conflict(
+                    "Transfer cannot be reversed",
+                    "Transfer " + originalTransferId + " is itself a reversal and cannot be reversed.");
+        }
 
         if (transfers.existsReversalOf(originalTransferId)) {
             throw ApiException.conflict(

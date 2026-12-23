@@ -24,6 +24,7 @@ class KeyAndEntriesCommitAtomicallyTest extends AbstractIntegrationTest {
         long source = createAccount("Atomic Source " + newKey(), "USD", false);
         long destination = createAccount("Atomic Dest " + newKey(), "USD", false);
         fund(source, 1000);
+        long intentId = approvedIntent(source, destination, 300, "USD");
         long transfersBefore = jdbc.queryForObject("SELECT count(*) FROM transfers", Long.class);
         String key = newKey();
 
@@ -31,9 +32,10 @@ class KeyAndEntriesCommitAtomicallyTest extends AbstractIntegrationTest {
                 .when(idempotencyService)
                 .store(anyString(), anyString(), any(byte[].class), anyInt(), any(JsonNode.class));
 
-        ApiResponse response = postTransfer(key, source, destination, 300, "USD");
+        ApiResponse response = executeIntent(key, intentId);
 
         assertThat(response.status()).isEqualTo(500);
+        assertThat(client.get("/api/payment-intents/" + intentId).text("status")).isEqualTo("APPROVED");
         Long storedKeys = jdbc.queryForObject(
                 "SELECT count(*) FROM idempotency_keys WHERE idempotency_key = ?", Long.class, key);
         assertThat(storedKeys).isZero();

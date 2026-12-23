@@ -77,11 +77,51 @@ public abstract class AbstractIntegrationTest {
     }
 
     protected ApiResponse postIntent(String key, long source, long destination, long amountMinor, String currency) {
-        return client.post("/api/payment-intents", key, Map.of(
-                "sourceAccountId", source,
-                "destinationAccountId", destination,
-                "amountMinor", amountMinor,
-                "currency", currency));
+        return postIntentWithReference(key, source, destination, amountMinor, currency, null);
+    }
+
+    protected ApiResponse postIntentWithReference(
+            String key,
+            long source,
+            long destination,
+            long amountMinor,
+            String currency,
+            String externalReference) {
+        java.util.Map<String, Object> body = new java.util.HashMap<>();
+        body.put("sourceAccountId", source);
+        body.put("destinationAccountId", destination);
+        body.put("amountMinor", amountMinor);
+        body.put("currency", currency);
+        if (externalReference != null) {
+            body.put("externalReference", externalReference);
+        }
+        return client.post("/api/payment-intents", key, body);
+    }
+
+    protected ApiResponse approveIntent(long intentId) {
+        return client.post("/api/payment-intents/" + intentId + "/approve", newKey(), null);
+    }
+
+    protected ApiResponse executeIntent(String key, long intentId) {
+        return client.post("/api/payment-intents/" + intentId + "/execute", key, null);
+    }
+
+    protected long approvedIntent(long source, long destination, long amountMinor, String currency) {
+        ApiResponse intent = postIntent(newKey(), source, destination, amountMinor, currency);
+        if (intent.status() != 201) {
+            throw new AssertionError("Intent creation failed: " + intent.status() + " " + intent.rawBody());
+        }
+        long intentId = intent.longValue("id");
+        ApiResponse approved = approveIntent(intentId);
+        if (approved.status() != 200) {
+            throw new AssertionError("Intent approve failed: " + approved.status() + " " + approved.rawBody());
+        }
+        return intentId;
+    }
+
+    protected ApiResponse transferViaIntent(long source, long destination, long amountMinor, String currency) {
+        long intentId = approvedIntent(source, destination, amountMinor, currency);
+        return executeIntent(newKey(), intentId);
     }
 
     protected void fund(long accountId, long amountMinor) {
